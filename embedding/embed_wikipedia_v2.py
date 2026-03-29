@@ -40,12 +40,12 @@ import json
 # Default batch size configuration (from profiling)
 # These are conservative defaults - replace with your profiled values
 DEFAULT_BATCH_SIZE_CONFIG = {
-    '0-256': 256,
-    '257-512': 128,
-    '513-1024': 64,
-    '1025-2048': 32,
-    '2049-4096': 16,
-    '4097-8192': 8,
+    '0-256': 128,
+    '257-512': 10,
+    '513-1024': 10,
+    '1025-2048': 8,
+    '2049-4096': 2,
+    '4097-8192': 1,
 }
 
 
@@ -149,7 +149,7 @@ class WikiTokenDataset:
             # Read token count and section count to skip
             self.file.seek(offset + 8)
             token_count = struct.unpack('<I', self.file.read(4))[0]
-            self.file.seek(offset + 26)
+            self.file.seek(offset + 25)
             section_count = struct.unpack('<H', self.file.read(2))[0]
             
             # Skip to next record
@@ -206,14 +206,21 @@ class WikiTokenDataset:
         self.file.close()
 
 
-def load_all_records_to_memory(dataset: WikiTokenDataset) -> List[Dict]:
+def load_all_records_to_memory(dataset: WikiTokenDataset, max_tokens: int = None) -> List[Dict]:
     """
-    Load all records into memory for bucketing
+    Load all records into memory for bucketing.
+
+    If max_tokens is set, token sequences longer than that are truncated
+    before bucketing. This is useful for testing on a corpus that was
+    tokenized with a higher limit (e.g. 8k) but where you want to run
+    quickly with a lower effective limit (e.g. 4096).
     
     Returns: list of all records
     """
     print(f"\n{'='*80}")
     print(f"Loading all records to memory")
+    if max_tokens:
+        print(f"Truncating sequences to max {max_tokens} tokens")
     print(f"{'='*80}\n")
     
     start_time = time.time()
@@ -221,6 +228,9 @@ def load_all_records_to_memory(dataset: WikiTokenDataset) -> List[Dict]:
     
     for i in tqdm(range(len(dataset)), desc="Loading records"):
         record = dataset[i]
+        if max_tokens and len(record['token_ids']) > max_tokens:
+            record['token_ids'] = record['token_ids'][:max_tokens]
+            record['token_count'] = max_tokens
         records.append(record)
     
     elapsed = time.time() - start_time
@@ -529,7 +539,8 @@ def create_embeddings(
     device: str,
     batch_size_config: Dict[str, int],
     shard_size: int,
-    resume: bool
+    resume: bool,
+    max_tokens: int = None
 ):
     """Main pipeline for creating .wikiembd files with bucketed batching"""
     
@@ -560,7 +571,7 @@ def create_embeddings(
         print(f"Remaining: {total_records - start_idx:,}\n")
     
     # Load all records to memory
-    all_records = load_all_records_to_memory(dataset)
+    all_records = load_all_records_to_memory(dataset, max_tokens=max_tokens)
     dataset.close()
     
     # Create length buckets
@@ -694,6 +705,8 @@ Examples:
                        help='Path to profiling_results.json with batch size config')
     parser.add_argument('--shard-size', type=int, default=10000,
                        help='Records per shard (default: 10000)')
+    parser.add_argument('--max-tokens', type=int, default=None,
+                       help='Truncate token sequences to this length before embedding (e.g. 4096)')
     parser.add_argument('--resume', action='store_true',
                        help='Resume from last checkpoint')
     
@@ -728,7 +741,8 @@ Examples:
             args.device,
             batch_size_config,
             args.shard_size,
-            args.resume
+            args.resume,
+            max_tokens=args.max_tokens,
         )
     except KeyboardInterrupt:
         print("\n\nInterrupted by user. Checkpoint saved, use --resume to continue.")
